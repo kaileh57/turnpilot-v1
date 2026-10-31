@@ -1080,6 +1080,99 @@ def test_no_lane_that_way_is_never_blocked():
   assert not any(x.blocked for _, x in frames)
 
 
+LEFT_POCKET = ((("left",), True), (("straight",), False))  # a left pocket and the through lane: the junction's lanes
+T_STEM = ((("left",), True), (("right",), False))  # a T's stem flaring into a left lane and a right lane at the junction
+
+
+def test_no_lane_toward_is_what_the_model_counts_not_the_first_reason_change_blocker_gives():
+  """LC-03's exception is no lane counted that way (ALWAYS_DRIVE.md 4.11: 'no lane that way, or only one beyond a yellow
+  line'), whatever the ego line reads: change_blocker says lineNotBroken before it looks for a lane, and at the edge the line
+  is the solid edge line, the yellow centre line or unread."""
+  from openpilot.selfdrive.turnpilot.lane_planner import no_lane_toward
+  edge = model_lanes(*road(0, 0))
+  assert no_lane_toward(LEFT, edge, paint(left=SY, right=SW))  # the yellow centre line, nothing counted beyond
+  assert no_lane_toward(LEFT, edge, ())  # the paint unread
+  assert no_lane_toward(RIGHT, edge, paint(left=SY, right=SW))  # the curb's solid edge line
+  assert no_lane_toward(LEFT, edge, paint(left=BW, right=SW))
+  oncoming = model_lanes(*road(1, 0))  # the oncoming lane's edge line painted a lane out: counted, but beyond the yellow
+  assert no_lane_toward(LEFT, oncoming, paint(left=SY, right=SW))
+  assert not no_lane_toward(LEFT, oncoming, paint(left=SW, right=SW))  # a turn lane split off by solid white
+  assert not no_lane_toward(LEFT, oncoming, paint(left=SW, right=SW, far_left=SY))  # ...with the centre line beyond it
+  assert not no_lane_toward(LEFT, oncoming, ())
+  assert no_lane_toward(LEFT, oncoming, paint(left=SW, right=SW), nav_room=0)  # the lane list has none that way
+  assert not no_lane_toward(LEFT, oncoming, paint(left=SW, right=SW), nav_room=1)
+  curb = model_lanes(*road(0, 1))
+  assert no_lane_toward(RIGHT, curb, paint(right=BW), right_hand_traffic=False)  # away from the curb in left-hand traffic
+  assert not no_lane_toward(RIGHT, curb, paint(right=BW))
+  assert no_lane_toward(0, curb, paint(right=BW))
+  for lanes, p, room in ((edge, paint(left=BW, right=BW), None), (edge, paint(left=BW, right=BW), 1),
+                         (curb, paint(right=BW), None), (oncoming, paint(left=BW, right=SW), 0),
+                         (oncoming, paint(left=BW, right=SW), 1), (oncoming, paint(left=SY, right=SW), None)):
+    for direction in (LEFT, RIGHT):  # the same as change_blocker's noLane wherever the line reads broken white
+      if change_blocker(direction, lanes, p, (), True, room) != 'lineNotBroken':
+        assert no_lane_toward(direction, lanes, p, True, room) == (change_blocker(direction, lanes, p, (), True, room) == 'noLane')
+
+
+def test_a_left_with_no_lane_counted_left_of_the_car_is_never_blocked_whatever_the_centre_line_reads():
+  """probe_nolane, probe_tstem (s0-s1 recheck): a 1+1 road, the car in its one lane, the yellow centre line on its left or
+  the paint unread, and the left pocket not yet open at the window's end (the lane list's [left], [straight]); and the demo
+  route's own left (DEMO_ROUTE.md: from the stem of a T, at a signal), the stem's junction lanes [left], [right]. The model
+  counts no lane of ours left of the car: it is at the edge already, the turn goes from its lane as before LC-03, never
+  "Can't Reach Turn Lane", at road speed and too slow for DesireHelper. Before, change_blocker's lineNotBroken came first,
+  so the car was taken as blocked: at 89.75 m (15 m/s), 67 m (25 mph) and 60 m (7 m/s)."""
+  for nav in (LEFT_POCKET, T_STEM):
+    m = maneuver("turn", "left", nav)
+    for v in (15., 11.2, 7.):
+      for name, p in (('yellow', lambda left, right: paint(left=SY, right=SW)), ('unread', None)):
+        drive = Drive(0, 0, v=v, paint=p)
+        frames = through_the_window(drive, m, lane_change_window(v)[0] + 30.)
+        assert drive.decisions[-1].want == 1 and not drive.offers, (nav, v, name)
+        assert first_blocked(frames) is None, (nav, v, name, first_blocked(frames))
+  # the oncoming lane counted beyond the yellow (its edge line painted a lane out): no lane of ours either
+  drive = Drive(1, 0, paint=lambda left, right: paint(left=SY, right=SW))
+  frames = through_the_window(drive, maneuver("turn", "left", LEFT_POCKET), lane_change_window(15.)[0] + 30.)
+  assert drive.decisions[-1].want == 1 and first_blocked(frames) is None
+
+
+def test_without_a_lane_list_a_lane_read_that_way_early_in_the_window_and_gone_by_its_end_is_never_blocked():
+  """probe_nolist_flicker (s0-s1 recheck): no lane list, a right turn, the car in the curb lane. Early in the window the model
+  reads a lane to the right behind broken white for two frames or a second (a bus bay, a pocket's dashed taper), which
+  places the car; then the curb lane's solid edge line with no lane beyond it to the window's end. The car is in the lane
+  the turn leaves from: the turn goes, never "Can't Reach Turn Lane" (before: blocked at 60 m)."""
+  m = maneuver("turn", "right")
+  for v, secs in ((7., 2 * DT_MDL), (7., 1.), (15., 2 * DT_MDL)):
+    drive = Drive(0, 1, v=v, paint=lambda left, right: paint(left=SW, right=BW if right else SW))
+    distance, frames, t = lane_change_window(v)[0] - 5., [], 0.
+    while distance > 20.:
+      if t >= secs - 1e-6:
+        drive.lanes_right = 0  # the curb lane from here: no lane right, its solid edge line
+      frames.append((distance, drive.step(m, distance)))
+      distance -= v * DT_MDL
+      t += DT_MDL
+    assert not drive.offers and drive.lp.changes == 0 and drive.decisions[-1].want == -1, (v, secs)
+    assert first_blocked(frames) is None, (v, secs, first_blocked(frames))
+  # the lane read to the window's end: placed, and blocked as before
+  drive = Drive(0, 1, v=7., paint=lambda left, right: paint(left=SW, right=BW if right else SW))
+  assert_blocked_at_the_end(drive, through_the_window(drive, m, lane_change_window(7.)[0] - 5.))
+
+
+def test_a_lane_counted_beyond_solid_white_is_still_blocked():
+  """4.11's lineNotBroken skip is kept (a guard on the exception: it passes before its fix too): a turn lane split off by
+  solid white near the junction, the model counting a lane beyond the line, is one the car can't get into from here. The
+  turn is skipped, never pulsed across the solid line: right and left, the centre line beyond the pocket or not, at road
+  speed and too slow for DesireHelper."""
+  pocket = maneuver("turn", "left", LEFT_POCKET)
+  cases = ((TWO_LANE_RIGHT, Drive(0, 1, paint=lambda left, right: paint(right=SW))),
+           (TWO_LANE_RIGHT, Drive(0, 1, v=7., paint=lambda left, right: paint(left=SY, right=SW))),
+           (pocket, Drive(1, 0, paint=lambda left, right: paint(left=SW, right=SW))),
+           (pocket, Drive(1, 0, paint=lambda left, right: paint(left=SW, right=SW, far_left=SY))),
+           (pocket, Drive(1, 0, v=7., paint=lambda left, right: paint(left=SW, right=SW, far_left=SY))))
+  for m, drive in cases:
+    frames = through_the_window(drive, m, lane_change_window(drive.v)[0] + 30.)
+    assert not drive.requests and drive.lp.changes == 0, (m.side, drive.v)
+    assert_blocked_at_the_end(drive, frames)
+
+
 def test_without_a_lane_list_the_car_is_placed_only_by_a_travel_lane_seen_that_way():
   """No lane list: the car is placed in a lane the turn doesn't leave from only by a frame of the window on which the model
   read the lane that way and change_blocker found it a travel lane. A curb lane before a right (solid white beyond, or no

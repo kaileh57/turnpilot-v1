@@ -78,9 +78,12 @@ the first frame at or past lane_change_window's end with nothing offered or unde
 lane list (every lane the car may be in is one the maneuver doesn't leave from, lane_unconfirmed false); without one, by a
 frame of the window on which the model read both ego lines and change_blocker found a travel lane that way (since the car's
 last lane change: the lane it changed from was no evidence about the one it is in). A window that only ever read the line
-solid or the lane parked doesn't place it: a bike lane behind solid white, a parking strip. The one exception is noLane at the
-window's end (the model sees no lane that way, or one only beyond a yellow line): the lane list may be wrong, or the car is
-at the edge already, and the turn goes as before.
+solid or the lane parked doesn't place it: a bike lane behind solid white, a parking strip. The one exception is no lane at
+the window's end (the model counts no lane that way, or one only beyond a yellow line, or the lane list has none that way):
+the lane list may be wrong, or the car is at the edge already, and the turn goes as before. That is the count, whatever the
+line that way reads (no_lane_toward), not change_blocker's reason: at the edge the line is the solid edge line, the yellow
+centre line or unread, which change_blocker says is lineNotBroken before it looks for a lane. A lane counted beyond solid
+white (a turn lane split off near the junction) still blocks.
 """
 import math
 from dataclasses import dataclass, field, replace
@@ -411,6 +414,19 @@ def change_blocker(direction: int, lanes: ModelLanes, paint=(), objects=(), righ
   return ''
 
 
+def no_lane_toward(direction: int, lanes: ModelLanes, paint=(), right_hand_traffic: bool = True,
+                   nav_room: int | None = None) -> bool:
+  """No travel lane toward direction (LEFT or RIGHT) by what the model counts, whatever the ego line reads: change_blocker's
+  noLane checks without its line check first (LC-03's exception, module docstring). At the edge the line that way is the
+  solid edge line, the yellow centre line or unread, never broken white, so change_blocker says lineNotBroken there before
+  it looks for a lane. No lane counted that way once paint_lanes has taken out every lane beyond a yellow line, the map's
+  lane list none that way (nav_room 0), or away from the curb in left-hand traffic. Arguments as for change_blocker."""
+  if direction not in (LEFT, RIGHT) or (not right_hand_traffic and direction == RIGHT):
+    return True
+  counted = paint_lanes(lanes, paint)
+  return (counted.left if direction == LEFT else counted.right) == 0 or (nav_room is not None and nav_room <= 0)
+
+
 def lane_changes_needed(maneuver, lanes: ModelLanes, right_hand_traffic: bool = True, paint=(), objects=(), done: int | None = 0,
                         start=None) -> int:
   """Lane changes the maneuver still needs, positive left, negative right, or 0 when the next one may not go
@@ -720,14 +736,14 @@ class LanePlanner:
                        v_ego=round(v_ego, 2), lane_list=nav_known)
       idle_reason = idle_reason or (AFTER_STOP_REASON if stop_wait == 'afterStop' else UNREACHABLE_REASON)
     wanted_dir = LEFT if wanted > 0 else RIGHT if wanted < 0 else 0
-    blocker = change_blocker(wanted_dir, lanes, paint, objects, right_hand_traffic,
-                             nav_room(maneuver, lanes, wanted_dir, right_hand_traffic, paint, self.done, self._start)) \
-      if wanted_dir else ''
+    wanted_room = nav_room(maneuver, lanes, wanted_dir, right_hand_traffic, paint, self.done, self._start) if wanted_dir else None
+    blocker = change_blocker(wanted_dir, lanes, paint, objects, right_hand_traffic, wanted_room) if wanted_dir else ''
     if wanted_dir and end < distance < start and lanes.measured and not blocker:
       self._lane_seen = True  # a travel lane that way, offered or not (LC-03)
     if self._judged_id != maneuver_id and maneuver is not None and 0. < distance <= end and self.phase == Phase.IDLE and \
        not self._pending:
-      self._judge_end(maneuver, maneuver_id, distance, lanes, paint, v_ego, right_hand_traffic, wanted, blocker, nav)
+      no_lane = no_lane_toward(wanted_dir, lanes, paint, right_hand_traffic, wanted_room)
+      self._judge_end(maneuver, maneuver_id, distance, lanes, paint, v_ego, right_hand_traffic, wanted, blocker, nav, no_lane)
 
     if self._pending:  # the request is withdrawn; DesireHelper didn't start the change (else `changing` above): abort
       self._pending_t -= dt
@@ -773,17 +789,19 @@ class LanePlanner:
     self.abort, self._abort_t = 'none', 0.
     return self._decision(prompt=driver_signals)
 
-  def _judge_end(self, maneuver, maneuver_id, distance, lanes, paint, v_ego, right_hand_traffic, wanted, blocker, nav) -> None:
+  def _judge_end(self, maneuver, maneuver_id, distance, lanes, paint, v_ego, right_hand_traffic, wanted, blocker, nav,
+                 no_lane) -> None:
     """LC-03 at the window's end, once for the maneuver (module docstring): blocked when a change is still wanted (wanted,
-    desired_changes': a car never offered one for its speed counts), the car is placed, the planner is on and the model sees a
-    lane that way (blocker isn't noLane)."""
+    desired_changes': a car never offered one for its speed counts), the car is placed, the planner is on and the model counts
+    a lane that way (no_lane: no_lane_toward, by the count whatever the line reads, never by change_blocker's first reason;
+    blocker is that reason, for the log)."""
     self._judged_id = maneuver_id
     placed = not lane_unconfirmed(maneuver, lanes, right_hand_traffic, paint, self.done, self._start) if nav else self._lane_seen
-    self._blocked = bool(wanted) and placed and self.paint_rule and blocker != 'noLane'
+    self._blocked = bool(wanted) and placed and self.paint_rule and not no_lane
     if wanted:
       cloudlog.event("turnpilot.lane_blocked" if self._blocked else "turnpilot.lane_not_blocked", error=self._blocked, want=wanted,
                      distance=round(distance, 1), v_ego=round(v_ego, 2), lane_list=bool(nav), placed=placed, blocker=blocker,
-                     abort=self.abort, wait=self._last_wait)
+                     no_lane=no_lane, abort=self.abort, wait=self._last_wait)
 
   def _follow_up(self, maneuver, maneuver_id, distance, end, want_dir, fast, lanes, paint, objects, lc_state, v_ego,
                  left_blinker, right_blinker, left_blindspot, right_blindspot, driver_signals, right_hand_traffic, dt,
