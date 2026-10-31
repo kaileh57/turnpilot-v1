@@ -550,6 +550,7 @@ class TurnPilot:
     self.watch = JunctionWatch()  # step S3's evidence at the swept stop or yield (junction_watch.py): logged, never acted on
     self.tracks_now: list = []    # the tracker's tracks this frame (observe_runs), for the watch
     self.runs_now: list = []      # ...and its runs (the stop-sign decider's signal-head check)
+    self.raw_far_now = None       # the far crop's run that arrived this frame (update()'s raw_far), for row C11's signs
     self.camera_signs = True      # TurnPilotCameraStopSigns isn't off (main()): modeld reads class-11 boxes (map_controls, C11)
     self.lenses: dict = {}        # consumer: the wide lens it reports (the tracker's lens_spec, the side views' message lens)
     # the stop-sign decider (stop_go.py, STOP_SIGNS.md v3 SG4a): TurnPilotStopSignGo (main()), and its inputs' sources
@@ -765,6 +766,7 @@ class TurnPilot:
     driver_signals: None (main) takes it from the turn signal's status, the driver signalling unless the car's own signal
     is ready (car_signals.py); a bool forces it, False then being the openpilot-signals path with no lamp lead gate."""
     self.handback_now = self.scene_now = self.map_now = self.left_now = self.sg_now = None
+    self.raw_far_now = raw_far
     msg = messaging.new_message('turnpilotPlan')
     plan = msg.turnpilotPlan
     plan.shadow = shadow
@@ -2106,10 +2108,13 @@ class TurnPilot:
     self.map_controls.yellow_decel = self.yellow_decel
     if stop is None and self.sg_now is not None:
       stop = StopCommand(self.sg_now.latch if self.sg_now.latch != 'none' else 'wait', self.sg_now.reason, self.sg_now.action)
-    # this tick's forward runs and their class-11 boxes (row C11's evidence), None with the camera's stop signs not read
+    # this tick's forward runs and their class-11 boxes (row C11's evidence), None with the camera's stop signs not read; the
+    # far crop's run is one: its native pixels see a sign from about 45 m, the letterboxed full pass from about 25 m
     signs = None
     if self.camera_signs:
       forward = [raw for key, _t, raw, _s in self.runs_now if key in ('road', 'full') and raw is not None]
+      if getattr(self, 'raw_far_now', None) is not None:
+        forward.append(self.raw_far_now)
       signs = (len(forward), [s for raw in forward for s in getattr(raw, 'signs', ())])
     self.map_now = self.map_controls.update(sm['navInstruction'], sm.updated['navInstruction'], sm.valid['navInstruction'], v_ego,
                                             gas_pressed, lights, DT_MDL, turn=turn, left=left, release=release, creep=creep, stop=stop,

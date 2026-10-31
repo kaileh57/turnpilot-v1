@@ -79,6 +79,13 @@ def decode_far_lights(raw: np.ndarray, crop: Crop, min_conf: float = MIN_CONF) -
   return _decode(raw, crop, min_conf, (TRAFFIC_LIGHT,), MAX_LIGHTS, crop.rect)
 
 
+def decode_far_signs(raw: np.ndarray, crop: Crop, min_conf: float = MIN_CONF) -> np.ndarray:
+  """decode_signs()'s rows for the far crop: road camera full-frame pixels, clipped to the crop. The far crop's native
+  pixels are where a stop sign is seen past about 25 m; the letterboxed full pass, at half their density, barely scores
+  one there."""
+  return _decode(raw, crop, min_conf, (STOP_SIGN,), MAX_SIGNS, crop.rect)
+
+
 def _decode(raw: np.ndarray, lb: Letterbox | Crop, min_conf: float, classes: tuple, limit: int, bounds=None) -> np.ndarray:
   """bounds: x0, y0, x1, y1 the boxes are clipped to (default the frame)."""
   bx0, by0, bx1, by1 = bounds if bounds is not None else (0, 0, lb.cam_w, lb.cam_h)

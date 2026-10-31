@@ -46,9 +46,10 @@ paint isn't read (lanePaintStatus sweep), the light reader reads colour only wit
 (lightStatus sweep otherwise), every forward run publishes its class-9 boxes (lightBoxes), and the far crop is suspended
 (farStatus sweep). Every message says what the side views are doing (sideViewStatus).
 
-Stop signs (COCO 11), on every forward run under TurnPilotCameraStopSigns shadow (the default; off reads none): decoded
-apart into the message's signs, each with the luma below it for plaque labelling (decoder.fill_signs), never into its
-detections, so nothing stops, caps or releases on one.
+Stop signs (COCO 11), on every forward run and every far crop run under TurnPilotCameraStopSigns shadow (the default; off
+reads none): decoded apart into the message's signs (the far crop's into its run's), each with the luma below it for plaque
+labelling (decoder.fill_signs), never into its detections, so nothing stops, caps or releases on one. The far crop's native
+pixels are what see a sign past about 25 m; the letterboxed full pass barely scores one there.
 
 Nothing here runs unless TurnPilotEnabled is set and the compiled pkl for this device and camera size exists
 (compile_detector.py builds it; the pkls are not in git).
@@ -76,8 +77,8 @@ from openpilot.cereal import custom, log, messaging
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.transformations.camera import DEVICE_CAMERAS
 from openpilot.common.params import UnknownKeyName
-from openpilot.selfdrive.turnpilot.detector.decoder import (decode, decode_far, decode_far_lights, decode_lights, decode_side,
-                                                           decode_signs, fill_detections, fill_far, fill_signs)
+from openpilot.selfdrive.turnpilot.detector.decoder import (decode, decode_far, decode_far_lights, decode_far_signs, decode_lights,
+                                                           decode_side, decode_signs, fill_detections, fill_far, fill_signs)
 from openpilot.selfdrive.turnpilot.detector.graph import (SIDE_INPUT_SIZE, Crop, crop_at, crop_views, detector_pkl_path,
                                                          far_detector_pkl_path, letterbox, side_detector_pkl_path, side_input_specs)
 from openpilot.selfdrive.turnpilot.detector.light_state import LIGHT_MODE_DEFAULT, LightHead, LightReader, camera_lights_mode
@@ -763,6 +764,9 @@ class ModeldDetector:
       meta = metas[i]
       msg = messaging.new_message('turnpilotFarDetections', valid=bool(np.isfinite(raw).all()))
       fill_far(msg.turnpilotFarDetections, decode_far(raw, crop), crop, bearing, meta.frame_id, meta.timestamp_eof, dt)
+      signs = decode_far_signs(raw, crop) if self.signs_mode != 'off' else ()
+      if len(signs):
+        fill_signs(msg.turnpilotFarDetections.run, signs, model_state.frames[i], far.cam_w, far.cam_h)
       light_dt = self.read_far_lights(msg.turnpilotFarDetections.run, model_state, metas, raw, crop)
       pm.send('turnpilotFarDetections', msg)
       far.ran(time.monotonic(), dt, model_execution_time + dt + light_dt > STEP_BUDGET_S)

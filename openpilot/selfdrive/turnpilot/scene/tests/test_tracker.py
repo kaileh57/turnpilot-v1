@@ -578,6 +578,16 @@ def test_a_forward_runs_stop_sign_boxes_come_with_their_bearing_elevation_and_co
   assert abs(conf - 0.8) < 1e-6
   trk.update(detections(trk, 'road', 1.1, [(CAR, 20., 0., 0.6)], frame_id=1), cal, car_state(), now=1.1)
   assert trk.raw.signs == ()
+  # the far crop's run carries them too (raw_far, view far): its native pixels see a sign the full pass doesn't
+  far = messaging.new_message('turnpilotFarDetections')
+  fill_detections(far.turnpilotFarDetections.run, np.zeros((0, 6), np.float32), 2, int(1.2e9), 'road', 0.006)
+  far.turnpilotFarDetections.run.view = 'far'
+  far.turnpilotFarDetections.crop = [352., 0., 992., 384.]
+  s, = far.turnpilotFarDetections.run.init('signs', 1)
+  s.box.cls, s.box.conf, s.box.x0, s.box.y0, s.box.x1, s.box.y1 = 11, 0.6, float(u) - 6., float(v) - 6., float(u) + 6., float(v) + 6.
+  trk.update_far(far.as_reader().turnpilotFarDetections, cal, now=1.2)
+  (bearing, elevation, conf), = trk.raw_far.signs
+  assert abs(bearing - np.degrees(np.arctan2(-3., 20.))) < 0.1 and abs(conf - 0.6) < 1e-6 and trk.raw_far.view == 'far'
 
 
 def test_a_track_counts_the_forward_runs_of_its_camera_it_missed():

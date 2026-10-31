@@ -7,7 +7,7 @@ import numpy as np
 from openpilot.cereal import custom, log
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.common.transformations.camera import DEVICE_CAMERAS
-from openpilot.selfdrive.turnpilot.detector.decoder import CAR, TRAFFIC_LIGHT
+from openpilot.selfdrive.turnpilot.detector.decoder import CAR, STOP_SIGN, TRAFFIC_LIGHT
 from openpilot.selfdrive.turnpilot.detector.graph import FAR_HORIZON_ROW, Crop
 from openpilot.selfdrive.turnpilot.detector.modeld_detector import (FAR_BUDGET_S, FAR_STATUS_S, FORCE_RUN_FRAMES, RUN_EVERY,
                                                                     STEP_BUDGET_S, TIME_WINDOW, FarCrop, LightStatus)
@@ -177,6 +177,21 @@ class TestFarCrop(OpenpilotTestCase):
     det.light_mode = 'off'
     steps(det, pm, 2, start=10)
     assert pm.far[-1].run.lightStatus == LightStatus.off and len(det.far.lights.calls) == 1
+
+  def test_far_stop_signs_ride_in_its_run_in_shadow_and_off_reads_none(self):
+    # COCO 11 on the far crop (TurnPilotCameraStopSigns shadow, the default): in its run's signs, road frame pixels, never in
+    # its detections; off decodes none, and the full pass's runs are as they were
+    det, pm = far_detector(), FarPM()
+    det.far.run.raw[0, 2] = [500, 60, 516, 76, 0.7, STOP_SIGN]
+    steps(det, pm, 2)
+    run = pm.far[0].run
+    x0, y0, _, _ = pm.far[0].crop
+    (s,) = run.signs
+    assert s.box.cls == STOP_SIGN and abs(s.box.x0 - (x0 + 500)) < 1e-3 and abs(s.box.y1 - (y0 + 76)) < 1e-3
+    assert [d.cls for d in run.detections] == [CAR] and len(pm.full[0].signs) == 0
+    det.signs_mode = 'off'
+    steps(det, pm, 2, start=10)
+    assert len(pm.far[-1].run.signs) == 0 and [d.cls for d in pm.far[-1].run.detections] == [CAR]
 
   def test_far_light_failure_turns_off_only_its_lights(self):
     det, pm = far_detector(), FarPM()

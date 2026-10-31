@@ -94,6 +94,19 @@ class TestFarDecoder(OpenpilotTestCase):
     lights = decode_far_lights(raw_output(rows), crop)
     np.testing.assert_allclose(lights[:, :4], [[652, 140, 662, 170]], atol=1e-4)
 
+  def test_far_stop_signs_are_decoded_apart_by_the_crops_offset(self):
+    # COCO 11 on the far crop, as decode_signs on the full pass: apart from the detections, in road frame pixels by the
+    # crop's offset, clipped to the crop, under MIN_CONF dropped
+    from openpilot.selfdrive.turnpilot.detector.decoder import STOP_SIGN, decode_far, decode_far_signs
+    from openpilot.selfdrive.turnpilot.detector.graph import Crop
+    crop = Crop(1344, 760, 352, 0)
+    rows = [[500, 60, 516, 76, 0.6, STOP_SIGN], [630, 10, 650, 30, 0.5, STOP_SIGN], [100, 200, 112, 208, 0.6, CAR],
+            [20, 20, 30, 30, MIN_CONF - 0.01, STOP_SIGN]]
+    assert decode_far(raw_output(rows), crop)[:, 5].tolist() == [CAR]
+    signs = decode_far_signs(raw_output(rows), crop)
+    assert signs[:, 5].tolist() == [STOP_SIGN, STOP_SIGN]
+    np.testing.assert_allclose(signs[:, :4], [[852, 60, 868, 76], [982, 10, 992, 30]], atol=1e-4)
+
   def test_far_message(self):
     # turnpilotFarDetections: its run a TurnpilotDetections of the road camera, view far, its crop and aim beside it
     from openpilot.selfdrive.turnpilot.detector.decoder import decode_far, fill_far

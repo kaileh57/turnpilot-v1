@@ -566,6 +566,26 @@ def test_C11_turnpilotd_hands_the_forward_runs_stop_sign_boxes_to_map_controls_u
       assert not ev and not any(name == 'turnpilot.map_stop_unseen' for name, _ in events)
 
 
+def test_C11_the_far_crops_runs_and_their_stop_sign_boxes_count_as_forward_runs(tmp_path, monkeypatch):
+  # the far crop's run of a frame (raw_far, view far) is a forward run for row C11's evidence: its class-11 boxes are
+  # counted at the hold, as the full pass's are (its native pixels see a sign from about 45 m, the full pass from 25 m)
+  import openpilot.selfdrive.turnpilot.map_controls as mcm
+  got = {}
+  for far in (False, True):
+    events = []
+    monkeypatch.setattr(mcm.cloudlog, 'event', lambda name, events=events, **kw: events.append((name, kw)))
+    sim = StopSim(tmp_path, mode='shadow')
+    sim.tp.camera_signs = True
+    if far:
+      sim.raw_far = lambda s: RawFrame([], 'road', s.t_cam, 'far', signs=((-6., 1.5, 0.7),))
+    run_to_line(sim)
+    ev = [kw for name, kw in events if name == 'turnpilot.map_stop_signs']
+    assert len(ev) == 1
+    got[far] = ev[0]
+  assert got[False]['hits'] == 0 and got[True]['hits'] > 0 and got[True]['runs'] > got[False]['runs']
+  assert got[True]['seen'] and abs(got[True]['conf'] - 0.7) < 1e-6
+
+
 def test_C11_the_camera_stop_signs_param_off_reads_none_anything_else_reads_them():
   from openpilot.selfdrive.turnpilot.turnpilotd import camera_signs_read
   assert camera_signs_read(FakeParams()) and camera_signs_read(FakeParams(TurnPilotCameraStopSigns=b'shadow'))
