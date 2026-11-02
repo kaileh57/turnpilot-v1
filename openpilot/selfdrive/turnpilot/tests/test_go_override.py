@@ -24,7 +24,7 @@ def test_schema_carries_the_certified_go_and_the_lift():
   assert causes == ['none', 'turnRelease', 'unprotectedLeft', 'stopSign', 'rollUp', 'creep', 'clearBox', 'unstick']  # unstick: S2's 4.5
   fields = custom.TurnpilotPlan.schema.fields
   assert fields['goCertified'].proto.ordinal.explicit == 32
-  assert list(custom.TurnpilotPlan.GoCertified.schema.fields) == ['cause', 'id', 't']
+  assert list(custom.TurnpilotPlan.GoCertified.schema.fields) == ['cause', 'id', 't', 'leadUnseen']
   lp = log.LongitudinalPlan.schema.fields
   assert lp['turnpilotGoLift'].proto.ordinal.explicit == 41 and lp['turnpilotGoEnd'].proto.ordinal.explicit == 42
 
@@ -50,12 +50,14 @@ HOLDING = {'should_stop': True, 'plan': lambda t: 0.}   # G0's stand: shouldStop
 GOING = {'should_stop': False, 'plan': lambda t: min(1.0 * t, 4.)}  # it means to go: 1 m/s^2 from rest
 
 
-def go_plan(cause='turnRelease', go_id=1, t=0., shadow=False, state=State.turning, should_stop=False, accel_cap=10., speed_cap=100.):
+def go_plan(cause='turnRelease', go_id=1, t=0., shadow=False, state=State.turning, should_stop=False, accel_cap=10., speed_cap=100.,
+            lead_unseen=False):
   msg = messaging.new_message('turnpilotPlan')
   p = msg.turnpilotPlan
   p.state, p.shadow, p.shouldStop, p.accelCap, p.speedCap = state, shadow, should_stop, accel_cap, speed_cap
   if cause != 'none':
     p.goCertified.cause, p.goCertified.id, p.goCertified.t = cause, go_id, float(t)
+    p.goCertified.leadUnseen = lead_unseen
   return msg.as_reader().turnpilotPlan
 
 
@@ -68,13 +70,14 @@ class FakeSM(dict):
     self.recv_time = dict.fromkeys(msgs, time.monotonic() - age)
 
 
-def lift_sm(plan=None, model_v2=None, brake=False, gas=False, enabled=True, radar_lead=None, age=0.):
+def lift_sm(plan=None, model_v2=None, brake=False, gas=False, enabled=True, radar_lead=None, age=0., radar_return=True):
+  """radar_lead: radarState's leadOne that far ahead, from a radar return (radar_return) or the model's lead alone."""
   msgs = {s: messaging.new_message(s) for s in ('carState', 'selfdriveState', 'radarState')}
   msgs['carState'].carState.brakePressed, msgs['carState'].carState.gasPressed = brake, gas
   msgs['selfdriveState'].selfdriveState.enabled = enabled
   if radar_lead is not None:
     lead = msgs['radarState'].radarState.leadOne
-    lead.present, lead.dRel = True, float(radar_lead)
+    lead.present, lead.dRel, lead.radar = True, float(radar_lead), radar_return
   sm = {s: getattr(m.as_reader(), s) for s, m in msgs.items()}
   sm['modelV2'] = model_v2 if model_v2 is not None else model(**HOLDING)
   if plan is not None:
@@ -185,6 +188,29 @@ def test_a_lead_beyond_the_block_doesnt_end_it():
   assert lift(gl, lift_sm(go_plan(), radar_lead=GO_CLEAR_M + 5.)) == (GO_ACCEL, False)
   assert lift(gl, lift_sm(go_plan(), model_v2=model(**HOLDING, lead_x=GO_CLEAR_M + 5.))) == (GO_ACCEL, False)
   assert lift(gl, lift_sm(go_plan(), model_v2=model(**HOLDING, lead_x=5., lead_prob=0.2))) == (GO_ACCEL, False)
+
+
+def test_a_lead_of_the_models_alone_the_scene_doesnt_show_never_ends_it_but_a_radars_does():
+  """BeamNG F2 (2026-11-01): at a red, the right's pulse on the green put the model's lead 8-10 m ahead at p 0.98 the instant
+  the car rolled (radarState's leadOne from it, no radar return), with no YOLO box or track on either camera; every lift
+  ended on it 0.35 s in and the car stood at its green. turnpilotd says such a lead is unseen (goCertified.leadUnseen): the
+  lift goes on through it, its window, speed and the other ends as ever. A radar's lead ends it whatever turnpilotd says,
+  and an unseen flag on a go's later frame doesn't bring back a lift a seen lead ended."""
+  phantom = {'radar_lead': 9., 'radar_return': False, 'model_v2': model(**HOLDING, lead_x=9., lead_prob=0.98)}
+  gl = GoLift()
+  out = [lift(gl, lift_sm(go_plan(t=i * DT_MDL, lead_unseen=True), **phantom)) for i in range(round(GO_WINDOW_S / DT_MDL) + 3)]
+  n = round(GO_WINDOW_S / DT_MDL)
+  assert out[:n] == [(GO_ACCEL, False)] * n and gl.end == 'window', gl.end
+  # the same lead turnpilotd's scene shows (no leadUnseen): ended that frame, as before
+  gl = GoLift()
+  assert lift(gl, lift_sm(go_plan(), **phantom)) == E2E_HOLD and gl.end == 'lead'
+  assert lift(gl, lift_sm(go_plan(lead_unseen=True), **phantom)) == E2E_HOLD  # over for that go
+  # a radar's lead within GO_CLEAR_M ends it even unseen by the cameras
+  gl = GoLift()
+  assert lift(gl, lift_sm(go_plan(lead_unseen=True), radar_lead=9.)) == E2E_HOLD and gl.end == 'lead'
+  # the model's lead alone, unseen: still a holder's end if the mpc holds the car for it
+  gl = GoLift()
+  assert lift(gl, lift_sm(go_plan(lead_unseen=True), **phantom), mpc=(0.0, False)) == E2E_HOLD and gl.end == 'holder'
 
 
 def test_takeover_ends_the_lift():

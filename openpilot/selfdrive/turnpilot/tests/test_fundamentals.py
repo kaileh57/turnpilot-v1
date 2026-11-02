@@ -29,13 +29,15 @@ from typing import NamedTuple
 import pytest
 
 from opendbc.car.tesla.values import TeslaFlags
-from openpilot.cereal import custom, log
+from openpilot.cereal import custom, log, messaging
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
-from openpilot.selfdrive.turnpilot.hooks import TAKE_CONTROL_PROMPTS, plan_desire
+from openpilot.selfdrive.turnpilot.go_override import GO_END_SPEED, GoLift
+from openpilot.selfdrive.turnpilot.hooks import TAKE_CONTROL_PROMPTS, plan_accel, plan_desire
 from openpilot.selfdrive.turnpilot.lane_planner import lane_change_window
 from openpilot.selfdrive.turnpilot.scene.lane_paint import UNKNOWN, LinePaint
-from openpilot.selfdrive.turnpilot.tests.synthetic import LANE_WIDTH, junction_of
+from openpilot.selfdrive.turnpilot.tests.synthetic import LANE_WIDTH, junction_of, model_v2
+from openpilot.selfdrive.turnpilot.tests.test_go_override import FakeSM
 from openpilot.selfdrive.turnpilot.tests.test_turnpilotd import THREE_LANES_LEFT_TURN, Sim, oracle_lights
 from openpilot.selfdrive.turnpilot.tests.test_turnpilotd_left import STRAIGHT_M, TEST_RANGE_M, V_25, road_runs
 from openpilot.selfdrive.turnpilot.tests.test_turnpilotd_stop import S_LINE, StopSim
@@ -233,6 +235,53 @@ class StopLoop(Loop, StopSim):
     return super().step(objects, **kw)
 
 
+PHANTOM_X = 9.        # m ahead the phantom lead stands (BeamNG F2: 8-10 m, p 0.98)
+PHANTOM_NEAR_M = 25.  # ...while the car is this close to the junction, under GO_END_SPEED, a turn desire in the model's queue
+
+
+class PlannerLoop(Loop):
+  """Loop with plannerd in it (longitudinal_planner's min() and any(), and its bounded lift: go_override.GoLift) and the
+  model's own longitudinal: it holds a standing car (its shouldStop, StopSim's 'goes') and drives on once the car rolls.
+  phantom: BeamNG F2's lead (2026-11-01): standing at the red with the right's pulse on its green, the model put a lead
+  PHANTOM_X m ahead at p 0.98 the instant the car rolled, radarState's leadOne from it (no radar return), and no YOLO box
+  or track was at it on either camera; here it stands there while a turn desire is in the model's queue and the car is
+  under GO_END_SPEED within PHANTOM_NEAR_M of the junction, the scene empty."""
+  def __init__(self, *args, phantom=False, **kw):
+    super().__init__(*args, **kw)
+    self.phantom_on = phantom
+    self.lift = GoLift()
+    self.accel = PlannerLoop.planner
+    self.model = PlannerLoop.model_msg
+
+  def phantom(self) -> bool:
+    if not self.phantom_on or self.queue is None or self.v >= GO_END_SPEED:
+      return False
+    j = self.junction_ahead(self.queue[1])
+    return j is not None and j - self.s < PHANTOM_NEAR_M
+
+  def model_msg(self):
+    lead = {'lead_prob': 0.98, 'lead_x': PHANTOM_X} if self.phantom() else {}
+    return model_v2(*self.model_lanes, big=self.big, holds=self.v < 0.3, **self.model_kw, **lead)
+
+  def planner(self, plan) -> float:
+    """plannerd's accel for this frame: the model's candidate through the lift, TurnPilot's caps and stop, the cruise."""
+    msgs = {k: messaging.new_message(k) for k in ('radarState', 'selfdriveState')}
+    msgs['selfdriveState'].selfdriveState.enabled = True
+    if self.phantom():
+      lead = msgs['radarState'].radarState.leadOne
+      lead.present, lead.dRel, lead.radar = True, PHANTOM_X, False
+    sm = FakeSM({'carState': self.sm['carState'], 'modelV2': self.sm['modelV2'], 'turnpilotPlan': plan,
+                 **{k: getattr(m.as_reader(), k) for k, m in msgs.items()}})
+    e2e = (1.0, False) if self.v >= 0.3 else (0., True)
+    tp = (plan_accel(plan.accelCap, plan.speedCap, self.v), plan.shouldStop)
+    cruise = ((self.cruise - self.v) / 2., False)
+    a_e2e, stop_e2e = self.lift.update(sm, self.v, (2.4, False), cruise, tp, e2e)
+    a = min(a_e2e, tp[0], cruise[0], 1.5)
+    if tp[1] or stop_e2e:
+      a = min(a, -1.) if self.v > 0. else 0.
+    return a
+
+
 class Frame(NamedTuple):
   """One frame as a passenger sees it (after its step), and its plan."""
   t: float
@@ -321,12 +370,12 @@ def stood_at(sim, line: float) -> int:
 # ------------------------------------------------------------------------------------------- the drives
 
 def right_at_a_signal(mph: float, signals: str, lanes: int = 2, lane: int = 0, nav=TWO_LANES_RIGHT_TURN, junction: float = 450.,
-                      green: bool = False) -> tuple:
+                      green: bool = False, loop=Loop, **kw) -> tuple:
   """A right at junction from the curb lane of lanes, a signal 10 m before it, the car starting in lane at mph: red on arrival,
-  green WAIT_S after it stands (green: green throughout). (sim, the light's line)."""
+  green WAIT_S after it stands (green: green throughout). (sim, the light's line). loop: the Loop class, kw its own."""
   line = junction - 10.
-  sim = Loop([(junction, "turn", "right", junction_of("right")), (junction + 1600., "turn", "left", junction_of("left"))],
-             lanes=lanes, lane=lane, signals=signals, cruise=mph * MPH, nav_lanes={0: nav}, controls=[(line, 'signal')])
+  sim = loop([(junction, "turn", "right", junction_of("right")), (junction + 1600., "turn", "left", junction_of("left"))],
+             lanes=lanes, lane=lane, signals=signals, cruise=mph * MPH, nav_lanes={0: nav}, controls=[(line, 'signal')], **kw)
   red_light(sim, line, green)
   return sim, line
 
@@ -402,6 +451,21 @@ def test_a_left_at_a_red_changes_into_its_turn_lane_and_takes_the_unprotected_le
   assert sim.frames[k].lane == 0
   assert_turned(sim, 'left', 0, 450.)
   assert any(str(f.plan.controlPrompt) == 'leftGo' for f in sim.frames)
+
+
+@pytest.mark.parametrize("phantom", [False, True])
+def test_a_right_at_a_red_goes_on_its_green_through_a_lead_only_the_model_sees(phantom):
+  """BeamNG F2 red_right (2026-11-01): stopped correctly at the red; on the green turnRelease and turnRight went out, the car
+  crept 0.3 m/s and stood again, over and over, 120 s, and never turned. The model held the standing car (its shouldStop) and
+  the right's pulse put its phantom lead 8-10 m ahead, nothing in the scene at it: plannerd's lift ended on that lead 0.35 s
+  in, and turnpilotd withdrew its go on it. With plannerd in the loop and the model's own hold, the car goes on the green
+  within the usual 4 s and turns, the phantom there or not."""
+  sim, line = right_at_a_signal(25, 'car', lane=1, loop=PlannerLoop, phantom=phantom)
+  through(sim, 450.)
+  assert not lane_changes(sim), trace(sim)
+  assert sim.frames[assert_went_on_green(sim, line)].lane == 1
+  assert_turned(sim, 'right', 1, 450.)
+  assert not phantom or any(sim.phantom_on and f.plan.goCertified.leadUnseen for f in sim.frames), trace(sim)
 
 
 # ------------------------------------------------------------------------------------------- 3: slow traffic

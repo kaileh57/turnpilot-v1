@@ -340,7 +340,12 @@ PERSON_RUN_HOLD_S = 1.  # a detector run's person boxes stand for that camera's 
 # LEAD_BEARING_TOL_DEG of the lead's: a lead's bumper under the hood ranges nothing), held LEAD_SEEN_HOLD_S between runs (10 Hz,
 # the wide camera's turns included). A lead nothing corroborates exempts no stand; a corroborated one keeps a stand in a turn
 # LEAD_STAND_MAX_S at most (stalled_in_turn), a go's stand NO_MOVE_MAX_S from the go (no_move), and a stand off any turn as long
-# as it is there (stopped_unheld: a queue). Never a go through it: the go's own lead check (go_blocked) is close_lead's
+# as it is there (stopped_unheld: a queue). A go's own lead check (go_blocked) is that corroboration too: TurnPilot's go never
+# goes through a lead the scene shows, and a lead it doesn't (lead_unseen: the live scene up, nothing at the lead for
+# LEAD_SEEN_HOLD_S) blocks nothing, and is said to plannerd (goCertified.leadUnseen) so its lift doesn't end on it either.
+# BeamNG F2 (2026-11-01): standing at a red, the right's pulse on the green put the model's lead at 8-10 m, p 0.98, the instant
+# the car rolled, with no YOLO box or track on either camera for 20 s; every go ended on it within 0.4 s (plannerd's raw
+# lead_within) and the car stood at the green 100 s. A radar's lead still ends the lift (go_override.lead_within)
 # a route turn the model abandons in the junction (BUILD_FINDINGS N1, BeamNG S20: steering unwound from -97 to +28 deg with
 # 24 deg of a 90 deg right turned, turnRight still out, onto the corner's sidewalk; the smoke run hit a fixed object): past
 # the hold line, under TURN_ABANDON_FRACTION of its angle turned, moving, modelV2.action.desiredCurvature (positive right)
@@ -1571,6 +1576,8 @@ class TurnPilot:
     self.watch_junction(sweep, v_ego)
     if acting:
       self.go_cert.fill(plan)
+      if self.go_cert.active:
+        plan.goCertified.leadUnseen = self.lead_unseen(model, available)
     if skip.skipped and self.skip.reason == 'unprotectedRange' and upcoming is not None:
       ul = plan.unprotectedLeft
       ul.state, ul.rangeM = 'skipped', float(self.left_range_m)
@@ -2373,7 +2380,7 @@ class TurnPilot:
       return 'scene'
     if decision.should_stop or (decision.holding and (own_cap is None or decision.speed_cap < own_cap - OWN_CAP_TOL)):
       return 'hold'
-    if close_lead(sm['modelV2']):
+    if close_lead(sm['modelV2']) and not self.lead_unseen(sm['modelV2'], available):
       return 'lead'
     return 'inPath' if path_blocker(objects, raw) else ''
 
@@ -3036,6 +3043,11 @@ class TurnPilot:
       self.lead_still_s = 0. if moving else self.lead_still_s + DT_MDL
     else:
       self.lead_still_s = 0.
+
+  def lead_unseen(self, model, available: bool) -> bool:
+    """modelV2's close lead is one the live scene doesn't show (module constants, LEAD_CORROBORATE_M): the scene up and nothing
+    at the lead within LEAD_SEEN_HOLD_S (watch_lead, this frame's). A go isn't blocked on it, nor plannerd's lift ended."""
+    return available and close_lead(model) and not self.lead_held
 
   def lead_log(self, model) -> dict:
     """modelV2's lead and its corroboration, for a stand handback's log line."""

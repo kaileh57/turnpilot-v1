@@ -84,13 +84,35 @@ def test_no_go_is_certified_with_something_in_the_path_a_lead_or_the_param_off()
     sim.tp.go_override = False
   assert certified(param_off) == 'none'
 
-  def close_lead(sim):
+  def close_lead(sim):  # one the live scene shows: a car's box at its bearing (a bumper under the hood ranges nothing)
     sim.model_kw = {'lead_prob': 0.9, 'lead_x': GO_CLEAR_M - 3.}
+    sim.raw = lambda s: RawFrame([RawBox('wide', 'car', 0.8, 0., (-12., 12.), None, None)], 'wide', s.t)
   assert certified(close_lead) == 'none'
 
   def far_lead(sim):
     sim.model_kw = {'lead_prob': 0.9, 'lead_x': GO_CLEAR_M + 5.}
   assert certified(far_lead) == 'turnRelease'
+
+
+def test_a_lead_only_the_model_sees_doesnt_block_the_go_and_is_said_unseen_to_plannerd():
+  """BeamNG F2 (2026-11-01): standing at the red, the model's lead 17-20 m ahead (the far side of the junction, p 0.7), and
+  on the green the right's pulse put it at 8-10 m, p 0.98, the instant the car rolled, with no YOLO box or track on either
+  camera for 20 s. go_blocked read the raw lead: every go withdrawn 0.4 s in ('lead'), and the car stood at its green. A
+  lead nothing in the live scene shows blocks no go: certified, its leadUnseen set for plannerd's lift, every frame of it.
+  One the scene shows (a car's box at it) still blocks it, and withdraws a go out the frame it is seen."""
+  sim = held_at_the_red()
+  sim.model_kw = {'lead_prob': 0.98, 'lead_x': 9.}
+  p = go_from_the_hold(sim)
+  assert go(p)[0] == 'turnRelease' and p.goCertified.leadUnseen
+  plans = stand(sim, 1., lead_prob=0.98, lead_x=9.)  # the model holding the car for it: the lift's to roll it
+  assert all(go(q)[0] == 'turnRelease' and q.goCertified.leadUnseen for q in plans)
+  # the scene sees a car at it: withdrawn that frame
+  sim.raw = lambda s: RawFrame([RawBox('wide', 'car', 0.8, 0., (-12., 12.), None, None)], 'wide', s.t)
+  assert go(stand(sim, DT_MDL, lead_prob=0.98, lead_x=9.)[0])[0] == 'none' and sim.tp.go_cert.end == 'lead'
+  # no lead at all: certified, nothing unseen
+  sim = held_at_the_red()
+  p = go_from_the_hold(sim)
+  assert go(p)[0] == 'turnRelease' and not p.goCertified.leadUnseen
 
 
 def raw_person(x, y, half=0.3):

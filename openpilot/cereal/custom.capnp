@@ -355,6 +355,10 @@ struct TurnpilotPlan @0x81c2f05a394cf4af {
     cause @0 :Cause;
     id @1 :UInt32;     # a new one for every go (never repeated in a drive): plannerd gives each go its own window
     t @2 :Float32;     # s since the go
+    # modelV2's close lead is one turnpilotd's live scene doesn't show (no vehicle track or box at it for LEAD_SEEN_HOLD_S:
+    # the phantom a turn's pulse puts 8-10 m ahead at a standstill): the lift doesn't end on a lead of the model's alone
+    # (radarState's without a radar return, leadsV3); a radar's still ends it
+    leadUnseen @3 :Bool;
   }
   goCertified @32 :GoCertified;
   # The far crop's aim (DESIGN phase 4 G5, detector/modeld_detector.py): deg left of the calibrated forward axis, read by
