@@ -8,7 +8,7 @@ from collections import deque
 from openpilot.cereal import messaging
 from openpilot.common.params import UnknownKeyName
 from openpilot.common.realtime import DT_MDL
-from openpilot.selfdrive.turnpilot.go_override import GO_ACCEL, GO_CLEAR_M, GO_WINDOW_S, TAKEOVER_S
+from openpilot.selfdrive.turnpilot.go_override import GO_ACCEL, GO_CLEAR_M, GO_UNSEEN_MIN_M, GO_WINDOW_S, TAKEOVER_S
 from openpilot.selfdrive.turnpilot.hooks import TAKE_CONTROL_PROMPTS
 from openpilot.selfdrive.turnpilot.scene.tracker import RawBox, RawFrame
 from openpilot.selfdrive.turnpilot.scene_policy import HOLD_LINE_M, ONCOMING_ENTRY_M, SceneDecision
@@ -113,6 +113,10 @@ def test_a_lead_only_the_model_sees_doesnt_block_the_go_and_is_said_unseen_to_pl
   sim = held_at_the_red()
   p = go_from_the_hold(sim)
   assert go(p)[0] == 'turnRelease' and not p.goCertified.leadUnseen
+  # nearer than GO_UNSEEN_MIN_M the scene's silence counts for nothing (S20's corner mailbox): no go
+  sim = held_at_the_red()
+  sim.model_kw = {'lead_prob': 0.98, 'lead_x': GO_UNSEEN_MIN_M - 1.}
+  assert go(go_from_the_hold(sim))[0] == 'none'
 
 
 def raw_person(x, y, half=0.3):
