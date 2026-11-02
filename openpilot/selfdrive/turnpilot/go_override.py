@@ -15,8 +15,10 @@ it is bounded:
   hold, a map stop, a withdrawn go), no lead is within GO_CLEAR_M (15 m: radarState's leadOne and leadTwo, modelV2's
   leadsV3[0] over GO_LEAD_PROB; turnpilotd blocks on its own tracks and raw boxes in the path within it), no pedal, engaged.
   A lead of the model's alone that turnpilotd's live scene doesn't show (goCertified.leadUnseen: radarState's without a radar
-  return, leadsV3) isn't one: BeamNG F2's every go ended 0.4 s in on a phantom 8-10 m ahead that no YOLO box or track was at,
-  and the car stood at its green. A radar's lead always is.
+  return, leadsV3) GO_UNSEEN_MIN_M or more ahead isn't one: BeamNG F2's every go ended 0.4 s in on a phantom 8-10 m ahead that
+  no YOLO box or track was at, and the car stood at its green. A radar's lead always is, and so is any lead nearer than
+  GO_UNSEEN_MIN_M: the detector has no class for a mailbox or a pole (S20's corner mailbox, read as a lead at p 0.99), and the
+  lift's own reach (2.25 m) stops well short of that.
 - The e2e candidate is lifted to GO_ACCEL (+0.5 m/s^2) at most, max(model, GO_ACCEL), and its shouldStop dropped. Lead, cruise
   and every TurnPilot cap stay in the min(), TurnPilot's shouldStop in the any(): the lift never raises the planner's output
   past max(its output without the lift, GO_ACCEL).
@@ -51,6 +53,8 @@ GO_END_SPEED = 3.       # m/s: the lift never acts at or above it
 GO_CLEAR_M = 15.        # m: no lead (plannerd) and no in-path detection (turnpilotd) within this
 GO_LEAD_PROB = 0.5      # modelV2.leadsV3[0].prob over this is a lead (plannerd's and turnpilotd's threshold)
 GO_MODEL_BRAKE = -1.    # m/s^2: the model braking harder than this sees something: the go ends
+GO_UNSEEN_MIN_M = 6.    # m: an unseen lead (goCertified.leadUnseen) this near still ends it: long_mpc's STOP_DISTANCE, 3.75 m
+                        # past the lift's own reach (0.5 * GO_ACCEL * GO_WINDOW_S ** 2)
 # the takeover predicate (STOP_SIGNS.md v3 section 2.6): modelV2.action.shouldStop false and the model's planned speed at least
 # TAKEOVER_V over the next TAKEOVER_T_S of its plan, held TAKEOVER_S. Read as every point of the plan's speed from
 # TAKEOVER_FROM_S to TAKEOVER_T_S: its first samples start at the car's own speed, so from a standstill no plan is 0.5 m/s
@@ -90,15 +94,15 @@ class Takeover:
 
 def lead_within(sm, limit_m: float = GO_CLEAR_M, unseen: bool = False) -> bool:
   """A lead within limit_m the planner sees: radarState's leadOne or leadTwo, or modelV2's first lead. unseen: turnpilotd's
-  live scene shows nothing at the model's lead (goCertified.leadUnseen), so only a radar's lead counts."""
+  live scene shows nothing at the model's lead (goCertified.leadUnseen), so one of the model's alone counts only nearer
+  than GO_UNSEEN_MIN_M; a radar's counts as ever."""
+  near = min(limit_m, GO_UNSEEN_MIN_M) if unseen else limit_m
   rs = sm['radarState']
   for lead in (rs.leadOne, rs.leadTwo):
-    if lead.present and lead.dRel < limit_m and (lead.radar or not unseen):
+    if lead.present and lead.dRel < (limit_m if lead.radar else near):
       return True
-  if unseen:
-    return False
   leads = sm['modelV2'].leadsV3
-  return len(leads) > 0 and leads[0].prob > GO_LEAD_PROB and len(leads[0].x) > 0 and leads[0].x[0] < limit_m
+  return len(leads) > 0 and leads[0].prob > GO_LEAD_PROB and len(leads[0].x) > 0 and leads[0].x[0] < near
 
 
 def holds(v_ego: float, candidate) -> bool:

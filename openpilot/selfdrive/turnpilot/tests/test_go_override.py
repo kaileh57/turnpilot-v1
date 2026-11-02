@@ -11,8 +11,8 @@ import openpilot.cereal.messaging as messaging
 from openpilot.cereal import custom, log
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
-from openpilot.selfdrive.turnpilot.go_override import (GO_ACCEL, GO_CLEAR_M, GO_END_SPEED, GO_MODEL_BRAKE, GO_WINDOW_S, TAKEOVER_S,
-                                                       TAKEOVER_V, GoCertifier, GoLift, Takeover, model_takes_over)
+from openpilot.selfdrive.turnpilot.go_override import (GO_ACCEL, GO_CLEAR_M, GO_END_SPEED, GO_MODEL_BRAKE, GO_UNSEEN_MIN_M, GO_WINDOW_S,
+                                                       TAKEOVER_S, TAKEOVER_V, GoCertifier, GoLift, Takeover, model_takes_over)
 
 State = custom.TurnpilotPlan.State
 T_IDXS = ModelConstants.T_IDXS
@@ -211,6 +211,10 @@ def test_a_lead_of_the_models_alone_the_scene_doesnt_show_never_ends_it_but_a_ra
   # the model's lead alone, unseen: still a holder's end if the mpc holds the car for it
   gl = GoLift()
   assert lift(gl, lift_sm(go_plan(lead_unseen=True), **phantom), mpc=(0.0, False)) == E2E_HOLD and gl.end == 'holder'
+  # nearer than GO_UNSEEN_MIN_M it ends the lift unseen or not (S20's corner mailbox: no detector class sees one)
+  for near in ({'radar_lead': GO_UNSEEN_MIN_M - 0.5, 'radar_return': False}, {'model_v2': model(**HOLDING, lead_x=GO_UNSEEN_MIN_M - 0.5)}):
+    gl = GoLift()
+    assert lift(gl, lift_sm(go_plan(lead_unseen=True), **near)) == E2E_HOLD and gl.end == 'lead', near
 
 
 def test_takeover_ends_the_lift():

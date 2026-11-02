@@ -189,7 +189,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.common.transformations.camera import DEVICE_CAMERAS
 from openpilot.selfdrive.turnpilot.desire_timing import ENTRY_M, TURN_STARTED_DEG, DesireTiming, keep_last
 from openpilot.selfdrive.turnpilot.control_text import STOPPED_NOTE, calibration_reason
-from openpilot.selfdrive.turnpilot.go_override import GO_ACCEL, GO_CLEAR_M, GO_WINDOW_S, GoCertifier, Takeover
+from openpilot.selfdrive.turnpilot.go_override import GO_ACCEL, GO_CLEAR_M, GO_UNSEEN_MIN_M, GO_WINDOW_S, GoCertifier, Takeover
 from openpilot.selfdrive.turnpilot.handback import Handback
 from openpilot.selfdrive.turnpilot.hooks import ABORT_HOLD_S, CLEAR_DESIRE, CONTROL_STATUS_ALERTS, KEEP_FOLLOW, KEEP_REROUTED, TAKE_CONTROL_PROMPTS
 from openpilot.selfdrive.turnpilot.detector.light_state import LIGHT_MODE_DEFAULT, camera_lights_mode
@@ -342,7 +342,8 @@ PERSON_RUN_HOLD_S = 1.  # a detector run's person boxes stand for that camera's 
 # LEAD_STAND_MAX_S at most (stalled_in_turn), a go's stand NO_MOVE_MAX_S from the go (no_move), and a stand off any turn as long
 # as it is there (stopped_unheld: a queue). A go's own lead check (go_blocked) is that corroboration too: TurnPilot's go never
 # goes through a lead the scene shows, and a lead it doesn't (lead_unseen: the live scene up, nothing at the lead for
-# LEAD_SEEN_HOLD_S) blocks nothing, and is said to plannerd (goCertified.leadUnseen) so its lift doesn't end on it either.
+# LEAD_SEEN_HOLD_S, the lead GO_UNSEEN_MIN_M or more ahead) blocks nothing, and is said to plannerd (goCertified.leadUnseen)
+# so its lift doesn't end on it either. Nearer, it blocks as before: the detector has no class for S20's mailbox.
 # BeamNG F2 (2026-11-01): standing at a red, the right's pulse on the green put the model's lead at 8-10 m, p 0.98, the instant
 # the car rolled, with no YOLO box or track on either camera for 20 s; every go ended on it within 0.4 s (plannerd's raw
 # lead_within) and the car stood at the green 100 s. A radar's lead still ends the lift (go_override.lead_within)
@@ -3046,9 +3047,10 @@ class TurnPilot:
       self.lead_still_s = 0.
 
   def lead_unseen(self, model, available: bool) -> bool:
-    """modelV2's close lead is one the live scene doesn't show (module constants, LEAD_CORROBORATE_M): the scene up and nothing
-    at the lead within LEAD_SEEN_HOLD_S (watch_lead, this frame's). A go isn't blocked on it, nor plannerd's lift ended."""
-    return available and close_lead(model) and not self.lead_held
+    """modelV2's close lead is one the live scene doesn't show (module constants, LEAD_CORROBORATE_M): the scene up, nothing
+    at the lead within LEAD_SEEN_HOLD_S (watch_lead, this frame's), the lead GO_UNSEEN_MIN_M or more ahead. A go isn't blocked
+    on it, nor plannerd's lift ended."""
+    return available and close_lead(model) and not self.lead_held and float(model.leadsV3[0].x[0]) >= GO_UNSEEN_MIN_M
 
   def lead_log(self, model) -> dict:
     """modelV2's lead and its corroboration, for a stand handback's log line."""
