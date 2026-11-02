@@ -14,6 +14,9 @@ it is bounded:
   TurnPilot candidates don't hold it (should_stop(v, a) false and their own stop false; TurnPilot's shouldStop is a walker's
   hold, a map stop, a withdrawn go), no lead is within GO_CLEAR_M (15 m: radarState's leadOne and leadTwo, modelV2's
   leadsV3[0] over GO_LEAD_PROB; turnpilotd blocks on its own tracks and raw boxes in the path within it), no pedal, engaged.
+  A lead of the model's alone that turnpilotd's live scene doesn't show (goCertified.leadUnseen: radarState's without a radar
+  return, leadsV3) isn't one: BeamNG F2's every go ended 0.4 s in on a phantom 8-10 m ahead that no YOLO box or track was at,
+  and the car stood at its green. A radar's lead always is.
 - The e2e candidate is lifted to GO_ACCEL (+0.5 m/s^2) at most, max(model, GO_ACCEL), and its shouldStop dropped. Lead, cruise
   and every TurnPilot cap stay in the min(), TurnPilot's shouldStop in the any(): the lift never raises the planner's output
   past max(its output without the lift, GO_ACCEL).
@@ -85,12 +88,15 @@ class Takeover:
     return self.held_s >= TAKEOVER_S - 1e-6
 
 
-def lead_within(sm, limit_m: float = GO_CLEAR_M) -> bool:
-  """A lead within limit_m the planner sees: radarState's leadOne or leadTwo, or modelV2's first lead."""
+def lead_within(sm, limit_m: float = GO_CLEAR_M, unseen: bool = False) -> bool:
+  """A lead within limit_m the planner sees: radarState's leadOne or leadTwo, or modelV2's first lead. unseen: turnpilotd's
+  live scene shows nothing at the model's lead (goCertified.leadUnseen), so only a radar's lead counts."""
   rs = sm['radarState']
   for lead in (rs.leadOne, rs.leadTwo):
-    if lead.present and lead.dRel < limit_m:
+    if lead.present and lead.dRel < limit_m and (lead.radar or not unseen):
       return True
+  if unseen:
+    return False
   leads = sm['modelV2'].leadsV3
   return len(leads) > 0 and leads[0].prob > GO_LEAD_PROB and len(leads[0].x) > 0 and leads[0].x[0] < limit_m
 
@@ -149,7 +155,7 @@ class GoLift:
       reason = 'takeover'
     elif cs.brakePressed or cs.gasPressed or not sm['selfdriveState'].enabled:
       reason = 'driver'
-    elif lead_within(sm):
+    elif lead_within(sm, unseen=bool(go.leadUnseen)):
       reason = 'lead'
     elif holds(v_ego, mpc) or holds(v_ego, cruise) or (tp is not None and holds(v_ego, tp)):
       reason = 'holder'
