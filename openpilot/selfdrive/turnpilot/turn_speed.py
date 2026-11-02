@@ -16,7 +16,9 @@ right that was taken (R6 right_green, the g62 rights) came to its junction at 3.
 4-6 m out, and was then given up (F3: abandoned at 14 deg), stood in the corner (C5) or driven straight (S3). The model
 turned them all at a fraction of its own plan's curvature (F3: 0.02-0.04 against a path that asked 0.07-0.14), and its
 speed read under the car's by 30-70% through the cap's braking, so it planned the corner for a car slower than it was:
-only the car's speed is TurnPilot's to set. A far-side turn's wider arc keeps V_CORNER.
+only the car's speed is TurnPilot's to set. A far-side turn's wider arc keeps V_CORNER. At 3.0 m/s every right was taken
+(BeamNG right_green, 6 runs) but finished 0.5-2.5 m over the exit road's divider: on the same pulses the model started
+round 11.8 m before the junction's centre where it held the car to 1.5 m/s itself, 5.6 m before it at 3 m/s; so 2.0.
 A keep (a slight turn at a junction) is capped only from town speeds: above KEEP_CAP_SPEED_MAX it is a road bearing
 off, and the cap would brake the car at 2 m/s^2 from highway speed for a bend it takes as it is. But one the route's
 bearings put at a junction (geometry: a branch meets it there) at KEEP_CORNER_MIN_DEG or more is a corner at any speed
@@ -61,7 +63,7 @@ KEEP_CORNER_MIN_DEG = 20.  # ...or at any speed at a junction (its bearings, a b
 LAG_S = 2.0             # s the curve leads the car
 V_CORNER = 4.3          # m/s a junction turn slows to by CORNER_M before the junction (gate 1's model, by itself)
 CORNER_M = 15.
-V_CORNER_CURB = 3.0     # m/s a curb-side one slows to by CORNER_CURB_M (module docstring: BeamNG's taken rights)
+V_CORNER_CURB = 2.0     # m/s a curb-side one slows to by CORNER_CURB_M (module docstring: BeamNG's taken rights)
 CORNER_CURB_M = 20.
 # a junction turn this sharp or more gets the V_CORNER curve. With nominal angles that was every left and right (90);
 # real ones from the bearings come in under 90 at about half of right-angle junctions (89, 70 in Indiana), and a

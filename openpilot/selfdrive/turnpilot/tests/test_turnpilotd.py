@@ -1736,7 +1736,7 @@ def test_left_from_a_t_stem_or_a_right_has_no_unprotected_stop():
                     [(300., "turn", "right", junction_of("right")), (1500., "turn", "left", junction_of("left"))]):
     sim = Sim(maneuvers)
     sim.go_taps = False
-    sim.run(40., turn_at=300.)
+    sim.run(50., turn_at=300.)  # a right is driven round at V_CORNER_CURB
     assert sim.s > 320. and not any(p.shouldStop or p.controlPrompt != 'none' for _, _, p in sim.trace if p.maneuverDistance > -20.)
 
 
@@ -2328,7 +2328,7 @@ def test_a_model_stand_partway_round_a_turn_hands_back_whoever_stopped_the_car()
   assert all(p.controlPrompt != 'stalledTakeControl' for p in stand(sim, STALL_PROMPT_S + 2.))
 
 
-@pytest.mark.parametrize("controls,deg,at", [((), 10., 1.), (((290., 'signal'),), 10., 1.), ((), 15., -2.)])
+@pytest.mark.parametrize("controls,deg,at", [((), 10., 0.5), (((290., 'signal'),), 10., 0.5), ((), 15., -2.)])
 def test_a_model_stand_under_20_deg_past_the_maneuver_point_hands_back(controls, deg, at):
   """Skeptic SIMFIX D2 (3b9b049 dropped BUILD_FINDINGS D2 fix (1)'s 'or the car inside the junction by rf.distance'): the
   model stood the car 10-15 deg into the route's right, 8-10 m past its maneuver point, with no go of TurnPilot's: a status
@@ -2342,8 +2342,8 @@ def test_a_model_stand_under_20_deg_past_the_maneuver_point_hands_back(controls,
     sim.step(engaged=True, yaw_rate=-0.4)
     assert sim.t < 140.
   assert sim.tp.go_id is None and sim.tp.turn_committed and sim.tp.desires.turned_deg < STALL_MIN_DEG
+  assert sim.tp.follower.distance < 0.  # past the point as it stands (a right comes to it at V_CORNER_CURB)
   plans = stand(sim, STALL_PROMPT_S + 1.)
-  assert sim.tp.follower.distance < 0.
   first = next((i for i, p in enumerate(plans) if p.controlPrompt in TAKE_CONTROL_PROMPTS), None)
   assert first is not None, f"stood {deg} deg in, {sim.tp.follower.distance:.1f} m past the point: nothing loud"
   assert plans[first].controlPrompt == 'stalledTakeControl' and plans[first].reason == STALLED_REASON

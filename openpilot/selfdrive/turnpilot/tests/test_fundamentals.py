@@ -466,8 +466,8 @@ def test_a_right_from_the_curb_lane_at_a_green_is_taken_cleanly_without_a_stop(m
   sim, _ = right_at_a_signal(mph, signals, lane=1, green=True)
   through(sim, 450.)
   assert not lane_changes(sim) and all(f.lane == 1 for f in sim.frames), trace(sim)
-  assert min(f.v for f in sim.frames if f.s < 450.) > 2., ("stopped at a green", trace(sim))
-  assert max(f.v for f in sim.frames if 435. <= f.s <= 450.) <= 3.5, ("into the corner too fast", trace(sim))
+  assert min(f.v for f in sim.frames if f.s < 450.) > 1.5, ("stopped at a green", trace(sim))
+  assert max(f.v for f in sim.frames if 435. <= f.s <= 450.) <= 2.5, ("into the corner too fast", trace(sim))
   assert_turned(sim, 'right', 1, 450.)
 
 
