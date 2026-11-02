@@ -22,8 +22,14 @@ into the turn (modelV2.action.desiredCurvature STEER_IN_CURV or more toward its 
 crawling into a right at 1-2 m/s (BeamNG right_green at cbdf5f4, both runs) the entry pulse went with the model at -46 and
 -75 deg of steering but under 15 deg of heading, and within 0.4 s the model unwound to -1 and -23 deg and started the
 corner again late, swinging into the oncoming half of the exit road for 31-32 m: a fresh rising edge restarts the model's
-turn. The entry pulse waits while it steers in, and goes if it lets go of the corner short of TURN_STARTED_DEG. One as the car
-pulls away after a standstill (STANDSTILL_REARM_S) goes while it has turned less than STANDSTILL_REPULSE_MAX_DEG: waiting
+turn. The entry pulse waits while it steers in, and goes if it lets go of the corner short of TURN_STARTED_DEG.
+The model starts round within a second or two of a fresh edge, so for a curb-side turn (a right where traffic keeps right)
+the edge it takes the corner from is the entry pulse, ENTRY_CURB_M out, and no repeat goes in the REPULSE_QUIET_M before it
+unless the last pulse is REPULSE_STALE_S old (about to leave the model's queue): crawling into BeamNG right_green's right,
+the repeat 21 m out started the model round 19 m out, too early, and it gave that up by 14 m; the next repeat, 12-13 m out
+by chance of the clock, started the corner that was taken, and it finished 0.5-1.9 m over the exit road's divider. A
+far-side turn keeps ENTRY_M.
+One as the car pulls away after a standstill (STANDSTILL_REARM_S) goes while it has turned less than STANDSTILL_REPULSE_MAX_DEG: waiting
 in the junction for oncoming traffic, 15-25 degrees into a left, longer than the model's queue, the turn would lapse
 (H2, below: with the pulse gone at 5-16 degrees the model gave up 3 turns of 3); further round (stopped halfway for a
 pedestrian) none goes, and the model finishes it (H2: 9 of 10 from 25-42 degrees). While a hold has the car standing
@@ -80,6 +86,9 @@ KEEP_LAST_FRACTION = 0.5      # a keep whose desire hasn't gone out by this shar
 DESIRE_TIMEOUT_S = 15.        # moving time a keep desire may be held before it is dropped for good
 REPULSE_S = 3.5               # a turn desire pulses again this often on the approach...
 ENTRY_M = 10.                 # ...and once more this far before the junction (not within ENTRY_GAP_S of the last)...
+ENTRY_CURB_M = 15.            # ...a curb-side turn's this far (module docstring), with no repeat REPULSE_QUIET_M before it
+REPULSE_QUIET_M = 8.          # unless the last pulse is REPULSE_STALE_S old
+REPULSE_STALE_S = 6.
 ENTRY_GAP_S = 1.5
 TURN_STARTED_DEG = 15.        # ...until the car has turned this far toward the maneuver
 STEER_IN_CURV = 0.01          # 1/m: nor while the model steers into the turn this hard (a 100 m radius toward its side)
@@ -222,7 +231,7 @@ class DesireTiming:
   def update(self, maneuver, distance: float, maneuver_id: int, passed: bool, v_ego: float,
              steering_angle_deg: float, keep_left_ok: bool, keep_right_ok: bool, dt: float, yaw_rate: float = 0.,
              lat_active: bool = True, replaced: bool = False, may_start: bool = True, go: bool = False,
-             holding: bool = False, far: float | None = None, curvature: float = 0.) -> int:
+             holding: bool = False, far: float | None = None, curvature: float = 0., right_hand_traffic: bool = True) -> int:
     """The desire to publish, CLEAR_DESIRE once a turn is done. maneuver is RouteFollower.upcoming (None when there is
     none); keep_left_ok/keep_right_ok: the model sees a lane line and road that way (lane_planner.ModelLanes);
     yaw_rate: rad/s, left positive; lat_active: carControl.latActive; replaced: RouteFollower.replaced;
@@ -232,7 +241,8 @@ class DesireTiming:
     drops to none (its edge stays in the model's queue), so the go's pulse is a fresh edge in the very frame it lets go;
     far: the furthest reading of the junction's distance (distance plus RouteFollower.junction_spread; distance when not
     given), which a turn's pulse waits past an opening it may not enter by (wrong_way_wait); curvature: modelV2's
-    action.desiredCurvature (1/m, positive right): no repeat while it steers into the turn (STEER_IN_CURV)."""
+    action.desiredCurvature (1/m, positive right): no repeat while it steers into the turn (STEER_IN_CURV); right_hand_traffic:
+    which side is the curb's (ENTRY_CURB_M)."""
     if maneuver_id != self.maneuver_id:
       if replaced and self.side and self.turned_deg < TURN_STARTED_DEG:
         self._clear()
@@ -247,7 +257,7 @@ class DesireTiming:
         self._pending = None
     may_start = may_start and not wrong_way_wait(maneuver, distance if far is None else far)
     desire = self._update(maneuver, distance, maneuver_id, passed, v_ego, keep_left_ok, keep_right_ok, dt, yaw_rate, lat_active,
-                          may_start, go, holding, curvature)
+                          may_start, go, holding, curvature, right_hand_traffic)
     if desire != Desire.none:
       self._pending = None  # the next maneuver's pulse is in the model's queue now
     if self.clear_frames > 0:
@@ -257,7 +267,7 @@ class DesireTiming:
 
   def _update(self, maneuver, distance: float, maneuver_id: int, passed: bool, v_ego: float,
               keep_left_ok: bool, keep_right_ok: bool, dt: float, yaw_rate: float, lat_active: bool, may_start: bool,
-              go: bool = False, holding: bool = False, curvature: float = 0.) -> int:
+              go: bool = False, holding: bool = False, curvature: float = 0., right_hand_traffic: bool = True) -> int:
     if maneuver_id != self.maneuver_id:
       self.maneuver_id = maneuver_id
       self._reset()
@@ -284,6 +294,8 @@ class DesireTiming:
       return Desire.none
 
     turn = maneuver.kind == TURN
+    curb = turn and (maneuver.side == LEFT) != right_hand_traffic
+    entry_m = ENTRY_CURB_M if curb else ENTRY_M
     if not lat_active:
       self.active, self._held, self._gap = False, True, 0
     if turn and (self.active or self._held or self.started):  # a stop after a re-arm is still in the turn
@@ -328,7 +340,7 @@ class DesireTiming:
         if self.active:
           self._gap, self._since_pulse = PULSE_GAP_FRAMES, 0.
           self.pulses += 1
-          self.entry = self.entry or distance < ENTRY_M
+          self.entry = self.entry or distance < entry_m
       elif self._stopped_t > STANDSTILL_REARM_S:
         self.active = False  # the model has forgotten the pulse by now; send it again once the car moves
         self._rearmed = True
@@ -343,11 +355,12 @@ class DesireTiming:
     if self.active and turn:
       self._since_pulse += dt
       steering_in = -maneuver.side * curvature >= STEER_IN_CURV  # desiredCurvature is positive right, side positive left
-      entry = not self.entry and distance < ENTRY_M and self._since_pulse >= ENTRY_GAP_S and not steering_in
-      # used up once it can go: crossing ENTRY_M within ENTRY_GAP_S of a repeat, or while the model steers in, it waits and
-      # then goes
+      entry = not self.entry and distance < entry_m and self._since_pulse >= ENTRY_GAP_S and not steering_in
+      # used up once it can go: crossing its distance within ENTRY_GAP_S of a repeat, or while the model steers in, it waits
+      # and then goes
       self.entry = self.entry or entry
-      if (entry or (self._since_pulse >= REPULSE_S and distance > ENTRY_M)) and self.turned_deg < TURN_STARTED_DEG and \
+      quiet = curb and distance < entry_m + REPULSE_QUIET_M and self._since_pulse < REPULSE_STALE_S
+      if (entry or (self._since_pulse >= REPULSE_S and distance > entry_m and not quiet)) and self.turned_deg < TURN_STARTED_DEG and \
          self.pulses < MAX_PULSES and may_start and not steering_in:
         self._gap, self._since_pulse = PULSE_GAP_FRAMES, 0.
         self.pulses += 1
@@ -362,7 +375,7 @@ class DesireTiming:
       if turn and not self.started and distance < 0.:
         return Desire.none  # a first pulse past the junction turns the car into the curb (turn_skip.py skips it)
       self.active = self.started = True
-      if turn and distance < ENTRY_M:
+      if turn and distance < entry_m:
         self.entry = True  # a pulse inside ENTRY_M (on engaging, pulling away) is the entry pulse
       self._held = self._rearmed = False
       self._held_none = 0

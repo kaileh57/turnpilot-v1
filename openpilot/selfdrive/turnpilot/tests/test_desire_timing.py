@@ -1,6 +1,7 @@
 from openpilot.cereal import log
 from openpilot.common.realtime import DT_MDL
-from openpilot.selfdrive.turnpilot.desire_timing import (CLEAR_FRAMES, CLEAR_MARGIN_DEG, CLEAR_MIN_DEG, CLEAR_WAIT_S, ENTRY_GAP_S, ENTRY_M,
+from openpilot.selfdrive.turnpilot.desire_timing import (CLEAR_FRAMES, CLEAR_MARGIN_DEG, CLEAR_MIN_DEG, CLEAR_WAIT_S, ENTRY_CURB_M,
+                                                         ENTRY_GAP_S, ENTRY_M, REPULSE_QUIET_M, REPULSE_STALE_S,
                                                          PULSE_GAP_FRAMES, REPULSE_S, STANDSTILL_REARM_S, STEER_IN_CURV,
                                                          TURN_DESIRE_LEAD_M, TURN_STARTED_DEG, DesireTiming, keep_lead)
 from openpilot.selfdrive.turnpilot.hooks import CLEAR_DESIRE
@@ -114,9 +115,10 @@ def test_uturn_and_straight_send_nothing():
 
 
 def test_turn_desire_pulses_again_until_through_the_junction():
-  # the model forgets a pulse after 132 frames (6.6 s); a slow approach gets a new one every REPULSE_S up to the junction
-  trace = drive([(200., "turn", "right"), (900., "turn", "left")], v=3., turns_at=None, seconds=80.)
-  edges = rising_edges(trace, Desire.turnRight)
+  # the model forgets a pulse after 132 frames (6.6 s); a slow approach gets a new one every REPULSE_S up to the junction. A
+  # far-side turn's
+  trace = drive([(200., "turn", "left"), (900., "turn", "right")], v=3., turns_at=None, seconds=80.)
+  edges = rising_edges(trace, Desire.turnLeft)
   assert len(edges) == 4 and 0. < edges[-1][1] < ENTRY_M  # every REPULSE_S on the approach, and one at the entry
   for (s0, _), (s1, _) in zip(edges[:-2], edges[1:-1], strict=True):
     assert abs((s1 - s0) / 3. - REPULSE_S) < 0.3  # plus the gap
@@ -131,6 +133,21 @@ def test_repeat_pulses_stop_once_the_car_has_turned():
   trace = drive([(200., "turn", "right"), (900., "turn", "left")], v=3., turns_at=20., seconds=80., steer_sign=-1.)
   edges = rising_edges(trace, Desire.turnRight)
   assert len(edges) >= 2 and all(d > 20. - 2.8 * 3. for _, d in edges)
+
+
+def test_a_curb_side_turns_corner_pulse_is_its_entry_pulse_with_no_repeat_just_before_it():
+  """Crawling into BeamNG right_green's right, the model started round within a second or two of each fresh edge: the
+  repeat 21 m out sent it round 19 m out, too early (given up by 14 m), the next, 12-13 m out by chance of the clock, started
+  the corner taken, which finished over the exit road's divider. A curb-side turn's entry pulse is ENTRY_CURB_M out, and no
+  repeat goes in the REPULSE_QUIET_M before it unless the last pulse is about to leave the model's queue (REPULSE_STALE_S)."""
+  for v in (2., 3.):
+    trace = drive([(200., "turn", "right"), (900., "turn", "left")], v=v, turns_at=None, seconds=120.)
+    edges = [d for _, d in rising_edges(trace, Desire.turnRight)]
+    assert any(ENTRY_CURB_M - 1. < d < ENTRY_CURB_M for d in edges), (v, edges)
+    quiet = [d for d in edges if ENTRY_CURB_M <= d < ENTRY_CURB_M + REPULSE_QUIET_M]
+    gaps = [(a - b) / v for a, b in zip(edges, edges[1:])]
+    assert not quiet or all(g >= REPULSE_STALE_S - 0.2 for g in gaps), (v, edges, gaps)
+    assert all(g <= 6.6 for g in gaps), (v, gaps)  # the model's queue never runs dry on the approach
 
 
 def crawl_into_a_right(steer_in, v=1.5, d0=30., seconds=24.):
@@ -152,20 +169,20 @@ def test_no_pulse_reaches_the_model_while_it_steers_into_the_turn():
   model's turn: it unwound within 0.4 s and took the corner late, into the oncoming half of the exit road. No repeat and no
   entry pulse while its curvature is STEER_IN_CURV or more toward the turn; the entry pulse goes once it lets go short of
   TURN_STARTED_DEG, and a steady approach still gets its repeats and entry."""
-  # the model steers in from 12 m out, through ENTRY_M, at 0.03 1/m: nothing new reaches it
-  trace = crawl_into_a_right(lambda d: 0.03 if d < 12. else 0.)
+  # the model steers in from 17 m out, through ENTRY_CURB_M, at 0.03 1/m: nothing new reaches it
+  trace = crawl_into_a_right(lambda d: 0.03 if d < 17. else 0.)
   first = next(i for i, (_, desire, _, _) in enumerate(trace) if desire == Desire.turnRight)
   steering = [(d, desire) for d, desire, curv, deg in trace[first:] if curv >= STEER_IN_CURV and deg < TURN_STARTED_DEG]
-  assert any(d < ENTRY_M - 3. for d, _ in steering)  # deep inside ENTRY_M, still under TURN_STARTED_DEG by heading
+  assert any(d < ENTRY_CURB_M - 3. for d, _ in steering)  # deep inside its entry, still under TURN_STARTED_DEG by heading
   assert all(desire == Desire.turnRight for _, desire in steering), "a pulse went into the turn"
-  # it lets go of the corner 6 m out, short of TURN_STARTED_DEG: the entry pulse goes then
-  trace = crawl_into_a_right(lambda d: 0.03 if 6. < d < 12. else 0.)
+  # it lets go of the corner 11 m out, short of TURN_STARTED_DEG: the entry pulse goes then
+  trace = crawl_into_a_right(lambda d: 0.03 if 11. < d < 17. else 0.)
   edges = [d for (_, a, _, _), (d, b, _, _) in zip(trace, trace[1:]) if b == Desire.turnRight and a != Desire.turnRight]
-  assert any(d <= 6. for d in edges) and not any(6. < d < 12. for d in edges), edges
-  # never steering in: the entry pulse inside ENTRY_M as before
+  assert any(d <= 11. for d in edges) and not any(11. < d < 17. for d in edges), edges
+  # never steering in: the entry pulse inside ENTRY_CURB_M as before
   trace = crawl_into_a_right(lambda d: 0.)
   edges = [d for (_, a, _, _), (d, b, _, _) in zip(trace, trace[1:]) if b == Desire.turnRight and a != Desire.turnRight]
-  assert any(0. < d < ENTRY_M for d in edges), edges
+  assert any(0. < d < ENTRY_CURB_M for d in edges), edges
 
 
 def test_pulse_again_after_a_standstill():

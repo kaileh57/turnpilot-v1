@@ -1344,7 +1344,7 @@ class TurnPilot:
                                  may_start=skip.feasible_now and not held and not hold_pulse, go=self.release_go,
                                  holding=decision.should_stop or withdrawn or red_here,
                                  far=d_dist + (rf.junction_spread if d_id == rf.maneuver_id else 0.),
-                                 curvature=float(model.action.desiredCurvature))
+                                 curvature=float(model.action.desiredCurvature), right_hand_traffic=right_hand_traffic)
     if red_here and desire in (Desire.turnLeft, Desire.turnRight) and self.desires.turned_deg < TURN_STARTED_DEG:
       desire = Desire.none
     self._yaw_ticked = True
